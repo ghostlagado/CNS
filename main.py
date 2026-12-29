@@ -2,30 +2,52 @@ from PyQt5 import QtWidgets as qw, uic, QtCore
 from qdarktheme import setup_theme as set
 from time import strftime as st
 from pyodbc import connect
-from sqlite3 import connect as sq
+from os import getenv
 import json
 from openpyxl import load_workbook as lw
+
+try:
+    import keyring
+except Exception:
+    keyring = None
+
+APP_NAME = 'CNS'
+
+def _kr_get(name):
+    if not keyring: return None
+    try: return keyring.get_password(APP_NAME, name)
+    except Exception: return None
+
+def _kr_set(name, value):
+    if not keyring or not value: return
+    try: keyring.set_password(APP_NAME, name, value)
+    except Exception: pass
+
+def _kr_del(name):
+    if not keyring: return
+    try: keyring.delete_password(APP_NAME, name)
+    except Exception: pass
 
 class Consulta():
     def __init__(self):
         self.xSenha = 0
         self.numeroDeTentativas = 3
-        self.conn = sq('src/temp.db')
-        self.cursor = self.conn.cursor()
         self.valor = 10
         self.valorMain = 10
         set()
         self.year = int(st('%Y'))
         self.month = int(st('%m'))
         self.day = int(st('%d'))
-        
-    def action(self, sqlCons):
-        self.cursor.execute(sqlCons)
-        self.conn.commit()
 
     def DB(self, server, user, pwd):
-        driver = '{SQL Server}'
-        strConn = f"DRIVER={driver}; SERVER={server}; UID={user}; PWD={pwd}"
+        server = server or getenv('DB_SERVER')
+        user = user or getenv('DB_UID')
+        pwd = pwd or getenv('DB_PWD')
+        driver = getenv('DB_DRIVER', 'ODBC Driver 18 for SQL Server')
+        trust = getenv('DB_TRUST_CERT', 'no')
+        if not all([server, user, pwd]):
+            raise RuntimeError('Defina DB_SERVER, DB_UID e DB_PWD no ambiente')
+        strConn = f"DRIVER={{{driver}}};SERVER={server};UID={user};PWD={pwd};TrustServerCertificate={trust}"
         self.conex = connect(strConn)
         self.cursorSQL = self.conex.cursor()
     
@@ -46,26 +68,24 @@ class Consulta():
 
     def login(self):
         frameTop.show()
-        server = entry_server.text()
-        user = entry_user.text()
+        server = entry_server.text().strip()
+        user = entry_user.text().strip()
         pwd = entry_pwd.text()
-        nome = user.replace('.',' ')
-        nome = nome.split()
+        nome = user.replace('.',' ').split() or ['usuario']
         self.addValue()
         if entry_saveUser.isChecked():
-            c.action(f"INSERT INTO temp(server, user, pwd) VALUES ('{server}','{user}','{pwd}')")
-            self.addValue()
+            _kr_set('server', server); _kr_set('user', user); _kr_set('pwd', pwd)
         else:
-            c.action("DELETE FROM temp")
-            self.addValue()
+            _kr_del('server'); _kr_del('user'); _kr_del('pwd')
+        self.addValue()
         try:
             self.DB(server, user, pwd)
             self.run()
             self.msg(login, f'Login Realizado com sucesso! \nSeja bem vindo {nome[0]}')
             login.close()
             main.show()
-        except:
-            self.msg(login, f'Login não Realizado com sucesso! \nRevise o VPN e as Credenciais!', 3)
+        except Exception as e:
+            self.msg(login, f'Login n?o Realizado com sucesso! \nRevise o VPN e as Credenciais!\n{e}', 3)
 
     def CRs(self):
         self.addValue()
@@ -238,12 +258,14 @@ main.btnLimpar.clicked.connect(c.clear)
 main.btnConsulta.clicked.connect(c.consulta)
 main.btnExcel.clicked.connect(c.salvar)
 
-dados = c.cursor.execute('SELECT * FROM temp ORDER BY Id DESC').fetchone()
-if dados != None:
-    c.action(f'DELETE FROM temp WHERE Id <> "{dados[0]}"')
-    entry_user.setText(dados[1])
-    entry_pwd.setText(dados[2])
-    entry_server.setText(dados[3])
+# Carrega credenciais salvas no keyring/env (sem persistir em arquivo local)
+_sv_user = getenv('DB_UID') or _kr_get('user') or ''
+_sv_pwd = getenv('DB_PWD') or _kr_get('pwd') or ''
+_sv_server = getenv('DB_SERVER') or _kr_get('server') or ''
+if _sv_user: entry_user.setText(_sv_user)
+if _sv_pwd: entry_pwd.setText(_sv_pwd)
+if _sv_server: entry_server.setText(_sv_server)
+if _sv_user or _sv_server:
     entry_saveUser.setChecked(True)
 
 d = QtCore.QDate(c.year, c.month, c.day)
